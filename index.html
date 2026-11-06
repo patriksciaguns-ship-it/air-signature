@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Air Signature</title>
+
+<!-- MediaPipe Hands + helpers, straight from the official CDN. No bundler, no npm. -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" onerror="window.__mpFailed=true"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" onerror="window.__mpFailed=true"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" onerror="window.__mpFailed=true"></script>
+
+<style>
+  :root {
+    --bg: #0a0a0b;
+    --panel: #101012;
+    --border: #202024;
+    --border-hi: #31313a;
+    --text: #e9e9ee;
+    --muted: #8b8b96;
+    --dim: #56565f;
+    --ok: #5eead4;
+    --live: #f472b6;
+    --danger: #f87171;
+    --radius: 12px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 20px 48px;
+    gap: 20px;
+  }
+
+  header {
+    width: 100%;
+    max-width: 780px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text);
+  }
+
+  .hint {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--dim);
+    letter-spacing: 0.01em;
+  }
+
+  /* --- stage: video feed with the drawing canvas layered on top --- */
+  .stage {
+    position: relative;
+    width: 100%;
+    max-width: 780px;
+    aspect-ratio: 4 / 3;
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  #video, #overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Mirror only the video — the canvas is drawn directly in screen space. */
+  #video {
+    object-fit: cover;
+    transform: scaleX(-1);
+    opacity: 0.62;
+  }
+
+  #overlay { pointer-events: none; }
+
+  .stage-msg {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 32px;
+    text-align: center;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--muted);
+    background: rgba(10, 10, 11, 0.94);
+    z-index: 3;
+  }
+  .stage-msg[hidden] { display: none; }
+  .stage-msg .inner { max-width: 460px; }
+  .stage-msg strong {
+    display: block;
+    margin-bottom: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .stage-msg.error strong { color: var(--danger); }
+  .stage-msg code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    color: var(--text);
+    background: #17171b;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 5px;
+  }
+
+  /* --- status bar --- */
+  .status {
+    width: 100%;
+    max-width: 780px;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+
+  .status .item { display: flex; align-items: center; gap: 7px; }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--dim);
+    flex: none;
+    transition: background 0.15s ease;
+  }
+  .dot.on { background: var(--ok); }
+  .dot.live { background: var(--live); }
+  .dot.bad { background: var(--danger); }
+
+  .status .val { color: var(--text); font-variant-numeric: tabular-nums; }
+  .status .spacer { flex: 1 1 auto; }
+
+  /* --- controls --- */
+  .controls {
+    width: 100%;
+    max-width: 780px;
+    display: flex;
+    align-items: center;
+    gap: 10px 18px;
+    flex-wrap: wrap;
+    padding: 14px 16px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .field {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 12px;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+
+  .field .num {
+    min-width: 34px;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
+  }
+
+  input[type="range"] {
+    width: 96px;
+    accent-color: #9ca3af;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  input[type="color"] {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--border-hi);
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+  }
+  input[type="color"]::-webkit-color-swatch-wrapper { padding: 2px; }
+  input[type="color"]::-webkit-color-swatch { border: none; border-radius: 4px; }
+  input[type="color"]::-moz-color-swatch { border: none; border-radius: 4px; }
+
+  button {
+    font: inherit;
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    color: var(--text);
+    background: transparent;
+    border: 1px solid var(--border-hi);
+    border-radius: 8px;
+    padding: 7px 14px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  }
+  button:hover:not(:disabled) { border-color: #4a4a55; background: #17171b; }
+  button:disabled { color: var(--dim); border-color: var(--border); cursor: default; }
+  button:focus-visible { outline: 1px solid var(--muted); outline-offset: 2px; }
+
+  .controls .spacer { flex: 1 1 auto; }
+
+  .actions { display: flex; align-items: center; gap: 10px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Air Signature</h1>
+  <p class="hint">Pinch thumb + index finger to draw &middot; release to lift the pen</p>
+</header>
+
+<div class="stage" id="stage">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+  <div class="stage-msg" id="stageMsg">
+    <div class="inner"><strong>Starting up</strong><span id="stageMsgText">Requesting camera access&hellip;</span></div>
+  </div>
+</div>
+
+<div class="status">
+  <div class="item"><span class="dot" id="camDot"></span><span>Camera</span><span class="val" id="camState">starting</span></div>
+  <div class="item"><span class="dot" id="penDot"></span><span>Pen</span><span class="val" id="penState">up</span></div>
+  <div class="item"><span>Pinch</span><span class="val" id="pinchVal">&mdash;</span></div>
+  <div class="spacer"></div>
+  <div class="item"><span>Strokes</span><span class="val" id="strokeCount">0</span></div>
+</div>
+
+<div class="controls">
+  <label class="field">Color
+    <input type="color" id="colorInput" value="#f5f5f7" />
+  </label>
+  <label class="field">Thickness
+    <input type="range" id="widthInput" min="1" max="20" step="1" value="6" />
+    <span class="num" id="widthVal">6</span>
+  </label>
+  <label class="field" title="Pinch distance as a fraction of palm length">Pinch threshold
+    <input type="range" id="threshInput" min="0.20" max="0.70" step="0.01" value="0.40" />
+    <span class="num" id="threshVal">0.40</span>
+  </label>
+  <span class="spacer"></span>
+  <div class="actions">
+    <button id="clearBtn" disabled>Clear</button>
+    <button id="exportBtn" disabled>Export SVG</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/';
+
+  var TIP_INDEX = 8;         // index fingertip -> the pen
+  var TIP_THUMB = 4;         // thumb tip
+  var PALM_ROOT = 0;         // wrist
+  var PALM_KNUCKLE = 9;      // middle-finger MCP; wrist->knuckle is a stable hand-size proxy
+  var SCALE_ALPHA = 0.2;     // hand size changes slowly, so smooth it hard
+  var MIN_SCALE = 1e-3;      // guard against a degenerate palm measurement
+  var RELEASE_FACTOR = 1.35; // hysteresis: lift the pen a bit later than we drop it
+  var EMA_ALPHA = 0.55;      // per-frame position smoothing on the raw fingertip
+  var MIN_STEP = 1.2;        // min canvas-px between recorded points
+  var SMOOTH_WINDOW = 5;     // moving-average window applied before rendering/export
+  var REF_WIDTH = 640;       // stroke widths are authored against this canvas width
+  var VIDEO_TIMEOUT_MS = 10000;  // give up if the camera never produces a frame
+  var MODEL_SLOW_MS = 6000;      // reassure once the model download looks slow
+  var MODEL_TIMEOUT_MS = 45000;  // ~9 MB of model data, so allow for a thin connection
+
+  var video = document.getElementById('video');
+  var canvas = document.getElementById('overlay');
+  var ctx = canvas.getContext('2d');
+  var stage = document.getElementById('stage');
+
+  var stageMsg = document.getElementById('stageMsg');
+  var stageMsgText = document.getElementById('stageMsgText');
+  var camDot = document.getElementById('camDot');
+  var camState = document.getElementById('camState');
+  var penDot = document.getElementById('penDot');
+  var penState = document.getElementById('penState');
+  var pinchVal = document.getElementById('pinchVal');
+  var strokeCountEl = document.getElementById('strokeCount');
+
+  var colorInput = document.getElementById('colorInput');
+  var widthInput = document.getElementById('widthInput');
+  var widthVal = document.getElementById('widthVal');
+  var threshInput = document.getElementById('threshInput');
+  var threshVal = document.getElementById('threshVal');
+  var clearBtn = document.getElementById('clearBtn');
+  var exportBtn = document.getElementById('exportBtn');
+
+  // --- state -----------------------------------------------------------
+  var strokes = [];          // [[{x,y}, ...], ...] in canvas space
+  var currentStroke = null;  // the stroke being drawn, also present in `strokes`
+  var penDown = false;
+  var smoothPos = null;      // EMA-smoothed fingertip
+  var handScale = null;      // smoothed palm span, used to make the pinch depth-invariant
+  var stream = null;
+  var hands = null;
+  var rafId = null;
+  var busy = false;
+  var gotResults = false;
+  var fatal = false;
+
+  // --- helpers ---------------------------------------------------------
+
+  function showMessage(title, text, isError) {
+    stageMsg.hidden = false;
+    stageMsg.classList.toggle('error', !!isError);
+    stageMsg.querySelector('strong').textContent = title;
+    stageMsgText.innerHTML = text;
+  }
+
+  function hideMessage() { stageMsg.hidden = true; }
+
+  function setCamState(text, cls) {
+    camState.textContent = text;
+    camDot.className = 'dot' + (cls ? ' ' + cls : '');
+  }
+
+  function failHard(title, text) {
+    fatal = true;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    setCamState('offline', 'bad');
+    showMessage(title, text, true);
+  }
+
+  function refreshButtons() {
+    var has = strokes.length > 0;
+    clearBtn.disabled = !has;
+    exportBtn.disabled = !has;
+    strokeCountEl.textContent = String(strokes.length);
+  }
+
+  function setPen(down) {
+    penDown = down;
+    penState.textContent = down ? 'down' : 'up';
+    penDot.className = 'dot' + (down ? ' live' : '');
+  }
+
+  function strokeWidthPx() {
+    var scale = (canvas.width || REF_WIDTH) / REF_WIDTH;
+    return Number(widthInput.value) * scale;
+  }
+
+  function safeColor(value) {
+    // The value comes from <input type="color">, but validate before it reaches the SVG.
+    return /^#[0-9a-fA-F]{6}$/.test(value) ? value : '#f5f5f7';
+  }
+
+  // --- geometry --------------------------------------------------------
+
+  // Distance between two normalized landmarks, corrected for the frame's
+  // aspect ratio so the result is a true geometric ratio on 4:3 and 16:9 alike.
+  function landmarkDistance(a, b, aspect) {
+    var dx = (a.x - b.x) * aspect;
+    var dy = a.y - b.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function movingAverage(pts, window) {
+    if (pts.length <= 2 || window <= 1) return pts;
+    var half = Math.floor(window / 2);
+    var out = new Array(pts.length);
+    for (var i = 0; i < pts.length; i++) {
+      var sx = 0, sy = 0, n = 0;
+      var lo = Math.max(0, i - half);
+      var hi = Math.min(pts.length - 1, i + half);
+      for (var j = lo; j <= hi; j++) { sx += pts[j].x; sy += pts[j].y; n++; }
+      out[i] = { x: sx / n, y: sy / n };
+    }
+    // Keep the true start and end so strokes don't shrink at the tips.
+    out[0] = pts[0];
+    out[out.length - 1] = pts[pts.length - 1];
+    return out;
+  }
+
+  function smoothed(stroke) { return movingAverage(stroke, SMOOTH_WINDOW); }
+
+  // Canvas rendering: quadratic curves through the midpoints of each segment.
+  function tracePath(pts) {
+    ctx.beginPath();
+    if (pts.length === 1) {
+      ctx.moveTo(pts[0].x, pts[0].y);
+      ctx.lineTo(pts[0].x + 0.01, pts[0].y);
+      return;
+    }
+    ctx.moveTo(pts[0].x, pts[0].y);
+    if (pts.length === 2) { ctx.lineTo(pts[1].x, pts[1].y); return; }
+    for (var i = 1; i < pts.length - 1; i++) {
+      var mx = (pts[i].x + pts[i + 1].x) / 2;
+      var my = (pts[i].y + pts[i + 1].y) / 2;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    }
+    ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+  }
+
+  function n(v) { return Math.round(v * 100) / 100; }
+
+  // SVG export: Catmull-Rom through the points, converted to cubic beziers.
+  function bezierPathData(pts) {
+    if (!pts.length) return '';
+    if (pts.length === 1) {
+      return 'M ' + n(pts[0].x) + ' ' + n(pts[0].y) + ' l 0.01 0';
+    }
+    var d = ['M ' + n(pts[0].x) + ' ' + n(pts[0].y)];
+    if (pts.length === 2) {
+      d.push('L ' + n(pts[1].x) + ' ' + n(pts[1].y));
+      return d.join(' ');
+    }
+    for (var i = 0; i < pts.length - 1; i++) {
+      var p0 = pts[i - 1] || pts[i];
+      var p1 = pts[i];
+      var p2 = pts[i + 1];
+      var p3 = pts[i + 2] || p2;
+      var c1x = p1.x + (p2.x - p0.x) / 6;
+      var c1y = p1.y + (p2.y - p0.y) / 6;
+      var c2x = p2.x - (p3.x - p1.x) / 6;
+      var c2y = p2.y - (p3.y - p1.y) / 6;
+      d.push('C ' + n(c1x) + ' ' + n(c1y) + ', ' + n(c2x) + ' ' + n(c2y) + ', ' + n(p2.x) + ' ' + n(p2.y));
+    }
+    return d.join(' ');
+  }
+
+  // --- rendering -------------------------------------------------------
+
+  function drawSkeleton(landmarks) {
+    if (typeof drawConnectors !== 'function' || typeof HAND_CONNECTIONS === 'undefined') return;
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    drawConnectors(ctx, landmarks, HAND_CONNECTIONS, { color: '#3a3a44', lineWidth: 1 });
+    if (typeof drawLandmarks === 'function') {
+      drawLandmarks(ctx, landmarks, { color: '#55555f', fillColor: '#1a1a1f', lineWidth: 1, radius: 2 });
+    }
+    ctx.restore();
+  }
+
+  function drawCursor(pt, down) {
+    var r = Math.max(6, strokeWidthPx() * 0.9);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+    if (down) {
+      ctx.fillStyle = safeColor(colorInput.value);
+      ctx.globalAlpha = 0.35;
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = '#6b6b78';
+      ctx.lineWidth = Math.max(1, strokeWidthPx() * 0.18);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function render(landmarks, tip) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    if (landmarks) drawSkeleton(landmarks);
+
+    ctx.save();
+    ctx.strokeStyle = safeColor(colorInput.value);
+    ctx.lineWidth = strokeWidthPx();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (var i = 0; i < strokes.length; i++) {
+      var pts = smoothed(strokes[i]);
+      if (!pts.length) continue;
+      tracePath(pts);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (tip) drawCursor(tip, penDown);
+  }
+
+  // --- stroke capture --------------------------------------------------
+
+  function beginStroke(pt) {
+    currentStroke = [{ x: pt.x, y: pt.y }];
+    strokes.push(currentStroke);
+    setPen(true);
+    refreshButtons();
+  }
+
+  function extendStroke(pt) {
+    if (!currentStroke) return;
+    var last = currentStroke[currentStroke.length - 1];
+    var dx = pt.x - last.x;
+    var dy = pt.y - last.y;
+    if (dx * dx + dy * dy < MIN_STEP * MIN_STEP) return;
+    currentStroke.push({ x: pt.x, y: pt.y });
+  }
+
+  function endStroke() {
+    // A single-point stroke is a one-frame misfire, not a mark. Drop it.
+    if (currentStroke && currentStroke.length < 2) {
+      var idx = strokes.indexOf(currentStroke);
+      if (idx !== -1) strokes.splice(idx, 1);
+    }
+    currentStroke = null;
+    setPen(false);
+    refreshButtons();
+  }
+
+  // --- MediaPipe results ----------------------------------------------
+
+  function onResults(results) {
+    gotResults = true;
+    if (!canvas.width || !canvas.height) return;
+
+    var landmarks = results.multiHandLandmarks && results.multiHandLandmarks[0];
+
+    if (!landmarks) {
+      if (penDown) endStroke();
+      smoothPos = null;
+      handScale = null;
+      pinchVal.textContent = '—';
+      render(null, null);
+      return;
+    }
+
+    // The video is mirrored for the user, so mirror the landmarks too. Points
+    // are stored in screen space, which is also what gets exported.
+    var mirrored = new Array(landmarks.length);
+    for (var i = 0; i < landmarks.length; i++) {
+      mirrored[i] = { x: 1 - landmarks[i].x, y: landmarks[i].y, z: landmarks[i].z };
+    }
+
+    var aspect = canvas.width / canvas.height;
+
+    // Measure the pinch against the hand's own size rather than the frame's.
+    // Both spans shrink together as the hand moves away from the camera, so the
+    // ratio -- and therefore the threshold -- holds at any distance.
+    var palm = landmarkDistance(mirrored[PALM_ROOT], mirrored[PALM_KNUCKLE], aspect);
+    if (palm > MIN_SCALE) {
+      handScale = handScale === null ? palm : handScale + (palm - handScale) * SCALE_ALPHA;
+    }
+
+    var span = landmarkDistance(mirrored[TIP_THUMB], mirrored[TIP_INDEX], aspect);
+    var ratio = handScale ? span / handScale : Infinity;
+    pinchVal.textContent = isFinite(ratio) ? ratio.toFixed(2) : '—';
+
+    var down = Number(threshInput.value);
+    var up = down * RELEASE_FACTOR;
+    var shouldDraw = penDown ? ratio < up : ratio < down;
+
+    var raw = {
+      x: mirrored[TIP_INDEX].x * canvas.width,
+      y: mirrored[TIP_INDEX].y * canvas.height
+    };
+    if (!smoothPos) {
+      smoothPos = raw;
+    } else {
+      smoothPos = {
+        x: smoothPos.x + (raw.x - smoothPos.x) * EMA_ALPHA,
+        y: smoothPos.y + (raw.y - smoothPos.y) * EMA_ALPHA
+      };
+    }
+
+    if (shouldDraw && !penDown) beginStroke(smoothPos);
+    else if (shouldDraw && penDown) extendStroke(smoothPos);
+    else if (!shouldDraw && penDown) endStroke();
+
+    render(mirrored, smoothPos);
+  }
+
+  // --- export ----------------------------------------------------------
+
+  function buildSVG() {
+    var color = safeColor(colorInput.value);
+    var width = strokeWidthPx();
+    var paths = [];
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+    for (var i = 0; i < strokes.length; i++) {
+      var pts = smoothed(strokes[i]);
+      if (pts.length < 1) continue;
+      for (var j = 0; j < pts.length; j++) {
+        if (pts[j].x < minX) minX = pts[j].x;
+        if (pts[j].y < minY) minY = pts[j].y;
+        if (pts[j].x > maxX) maxX = pts[j].x;
+        if (pts[j].y > maxY) maxY = pts[j].y;
+      }
+      paths.push('  <path d="' + bezierPathData(pts) + '" />');
+    }
+    if (!paths.length) return null;
+
+    var pad = width + 12;
+    var x = minX - pad;
+    var y = minY - pad;
+    var w = Math.max(1, (maxX - minX) + pad * 2);
+    var h = Math.max(1, (maxY - minY) + pad * 2);
+
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<svg xmlns="http://www.w3.org/2000/svg" width="' + n(w) + '" height="' + n(h) + '"',
+      '     viewBox="' + n(x) + ' ' + n(y) + ' ' + n(w) + ' ' + n(h) + '">',
+      '  <g fill="none" stroke="' + color + '" stroke-width="' + n(width) + '"',
+      '     stroke-linecap="round" stroke-linejoin="round">',
+      paths.join('\n'),
+      '  </g>',
+      '</svg>',
+      ''
+    ].join('\n');
+  }
+
+  function exportSVG() {
+    var svg = buildSVG();
+    if (!svg) return;
+    var blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'signature.svg';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  // --- startup ---------------------------------------------------------
+
+  function sizeCanvas() {
+    var w = video.videoWidth;
+    var h = video.videoHeight;
+    if (!w || !h) return;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      stage.style.aspectRatio = w + ' / ' + h;
+      // Existing strokes are in the old canvas space; safest is to start clean.
+      strokes = [];
+      currentStroke = null;
+      setPen(false);
+      refreshButtons();
+    }
+  }
+
+  function cameraErrorText(err) {
+    var name = err && err.name;
+    if (err && err.message === 'video-timeout') {
+      return 'The camera opened but never delivered any video. Close any other app that may be using it, then reload.';
+    }
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return 'Camera permission was denied. Allow camera access for this page in your browser settings, then reload.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'No camera was found on this device.';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return 'The camera is already in use by another application. Close it and reload.';
+    }
+    if (name === 'OverconstrainedError') {
+      return 'No camera matches the requested video settings.';
+    }
+    return 'Could not start the camera' + (err && err.message ? ': ' + err.message : '.');
+  }
+
+  // Wait for the feed to report real dimensions. A camera can open and then
+  // never deliver a frame, so this is bounded rather than an open-ended listen.
+  function waitForVideoReady() {
+    return new Promise(function (resolve, reject) {
+      if (video.videoWidth) return resolve();
+
+      var settled = false;
+      var waited = 0;
+      var timer = null;
+
+      function stop() {
+        if (timer) clearInterval(timer);
+        video.removeEventListener('loadedmetadata', ready);
+      }
+      function ready() {
+        if (settled) return;
+        settled = true;
+        stop();
+        resolve();
+      }
+
+      video.addEventListener('loadedmetadata', ready);
+      timer = setInterval(function () {
+        waited += 150;
+        if (video.videoWidth) return ready();
+        if (waited >= VIDEO_TIMEOUT_MS && !settled) {
+          settled = true;
+          stop();
+          reject(new Error('video-timeout'));
+        }
+      }, 150);
+    });
+  }
+
+  function startCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return Promise.reject(new Error('insecure-context'));
+    }
+    return navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    }).then(function (s) {
+      stream = s;
+      video.srcObject = s;
+      // Ask to play before waiting: some browsers won't decode a stream for an
+      // element that was never asked to play, so metadata would never arrive.
+      var playing = video.play();
+      if (playing && playing.catch) playing.catch(function () {});
+      return waitForVideoReady();
+    }).then(function () {
+      sizeCanvas();
+    });
+  }
+
+  function pump() {
+    rafId = requestAnimationFrame(pump);
+    if (fatal || busy || !hands) return;
+    if (video.readyState < 2) return;
+    sizeCanvas();
+    busy = true;
+    hands.send({ image: video })
+      .catch(function (err) {
+        console.error('MediaPipe frame failed', err);
+      })
+      .then(function () { busy = false; });
+  }
+
+  function init() {
+    widthVal.textContent = widthInput.value;
+    threshVal.textContent = Number(threshInput.value).toFixed(2);
+
+    if (window.__mpFailed || typeof Hands === 'undefined') {
+      failHard('MediaPipe failed to load',
+        'The hand-tracking library could not be fetched from the CDN. Check your network connection (or any content blocker) and reload.');
+      return;
+    }
+
+    if (!window.isSecureContext) {
+      failHard('Insecure context',
+        'Camera access requires a secure context. Serve this file over <code>https</code> or from <code>localhost</code> — for example <code>python3 -m http.server</code>, then open <code>http://localhost:8000</code>.');
+      return;
+    }
+
+    setCamState('starting', '');
+    showMessage('Starting up', 'Requesting camera access…', false);
+
+    startCamera().then(function () {
+      setCamState('live', 'on');
+      showMessage('Loading hand tracking', 'Fetching the MediaPipe model…', false);
+
+      hands = new Hands({ locateFile: function (file) { return CDN + file; } });
+      hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.6,
+        minTrackingConfidence: 0.6
+      });
+      hands.onResults(function (results) {
+        if (!gotResults) hideMessage();
+        onResults(results);
+      });
+
+      pump();
+
+      // The model files are fetched lazily on the first frame. That is about
+      // 9 MB, so a thin connection can take a while -- say so rather than
+      // looking hung, and only call it a failure well after that.
+      setTimeout(function () {
+        if (!gotResults && !fatal) {
+          showMessage('Loading hand tracking',
+            'Still downloading the model (about 9 MB). This happens only on the first load; ' +
+            'the browser caches it afterwards.', false);
+        }
+      }, MODEL_SLOW_MS);
+
+      setTimeout(function () {
+        if (!gotResults && !fatal) {
+          failHard('Hand tracking did not start',
+            'The MediaPipe model files could not be loaded from the CDN. Check your network connection and reload.');
+        }
+      }, MODEL_TIMEOUT_MS);
+    }).catch(function (err) {
+      if (err && err.message === 'insecure-context') {
+        failHard('Camera unavailable',
+          'This browser will not expose the camera here. Serve the page over <code>https</code> or from <code>localhost</code> — for example <code>python3 -m http.server</code>, then open <code>http://localhost:8000</code>.');
+      } else {
+        failHard('Camera unavailable', cameraErrorText(err));
+      }
+    });
+  }
+
+  // --- wiring ----------------------------------------------------------
+
+  widthInput.addEventListener('input', function () { widthVal.textContent = widthInput.value; });
+  threshInput.addEventListener('input', function () {
+    threshVal.textContent = Number(threshInput.value).toFixed(2);
+  });
+
+  clearBtn.addEventListener('click', function () {
+    strokes = [];
+    currentStroke = null;
+    setPen(false);
+    refreshButtons();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  });
+
+  exportBtn.addEventListener('click', exportSVG);
+
+  window.addEventListener('beforeunload', function () {
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+  });
+
+  refreshButtons();
+  init();
+})();
+</script>
+</body>
+</html>
